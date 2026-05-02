@@ -1,3 +1,22 @@
+/**
+ * Noor Azkar v2.1.6 — Morning & Evening Adhkar, General Zikr, Free Tasbih
+ * for Even Realities G2 Smart Glasses
+ *
+ * Modes:
+ *   MENU      – top-level section selector (4 options)
+ *   DHIKR     – display current adhkar with tap counter + auto-advance
+ *   ZIKR_SEL  – General Zikr selector (list of common adhkar)
+ *   ZIKR      – single zikr with large visible counter
+ *   TASBIH    – free counter, tap to count, swipe right to reset
+ *   COMPLETE  – session complete screen, auto-exit after 3s
+ *
+ * Gestures:
+ *   MENU:     swipe = scroll items, tap = enter, 2x = exit
+ *   DHIKR:    tap = count/advance, swipe left = skip, swipe right = back, 2x = menu
+ *   ZIKR_SEL: swipe = scroll, tap = select, 2x = menu
+ *   ZIKR:     tap = count, swipe right = reset, 2x = zikr_sel
+ *   TASBIH:   tap = count, swipe right = reset, 2x = menu
+ */
 import {
   waitForEvenAppBridge,
   CreateStartUpPageContainer,
@@ -6,40 +25,516 @@ import {
   ImageRawDataUpdate,
   OsEventTypeList,
 } from '@evenrealities/even_hub_sdk'
+import { MORNING_AZKAR, EVENING_AZKAR } from './azkar-data'
+import type { Dhikr } from './azkar-data'
 
-// ─── G2 Display constants ─────────────────────────────────────────────────────
-//
-// G2 physical display: 576 × 288 px
-// Plugin uses a centred 400 × 200 canvas split into 4 quadrant tiles (2×2 grid)
-// Each quadrant: 200 × 100 px
-// Offsets (centred): xPos = (576 - 400) / 2 = 88,  yPos = (288 - 200) / 2 = 44
-//
-const DISPLAY_W  = 576
-const DISPLAY_H  = 288
-const IMG_W      = 400   // full canvas width  (2 × QUAD_W)
-const IMG_H      = 200   // full canvas height (2 × QUAD_H)
-const QUAD_W     = 200
-const QUAD_H     = 100
-const IMG_OFFSET_X = (DISPLAY_W - IMG_W) / 2   // 88
-const IMG_OFFSET_Y = (DISPLAY_H - IMG_H) / 2   // 44
+// G2 display constants
+const DISPLAY_W    = 576
+const DISPLAY_H    = 288
+const IMG_W        = 400
+const IMG_H        = 200
+const QUAD_W       = 200
+const QUAD_H       = 100
+const IMG_OFFSET_X = (DISPLAY_W - IMG_W) / 2
+const IMG_OFFSET_Y = (DISPLAY_H - IMG_H) / 2
 
-// Fonts — sized for maximum readability on the 400×200 G2 canvas
-const FONT_TITLE  = 'bold 16px sans-serif'   // screen title / city
-const FONT_HEADER = '11px sans-serif'         // secondary header info
-const FONT_BODY   = '15px sans-serif'         // prayer name + time rows
-const FONT_BOLD   = 'bold 16px sans-serif'    // next-prayer highlight
-const FONT_LARGE  = 'bold 38px sans-serif'    // big countdown number
-const FONT_MED    = 'bold 16px sans-serif'    // "until Isha" label
-const FONT_HINT   = '11px sans-serif'         // footer hint
-const FONT_CAL_DAY   = '12px sans-serif'      // calendar day numbers
-const FONT_CAL_TODAY = 'bold 13px sans-serif' // today highlight
-const FONT_CAL_HDR   = '11px sans-serif'      // Su Mo Tu … headers
+// Layout — same as Noor Quran
+const TEXT_AREA_H = 174
+const FOOTER_H    = IMG_H - TEXT_AREA_H   // 26 px
+const TEXT_COL_W  = 380
+const COL_LEFT    = (IMG_W - TEXT_COL_W) / 2   // 10
+const COL_RIGHT   = COL_LEFT + TEXT_COL_W       // 390
 
-// Screen cycle order
-const SCREENS = ['main', 'countdown', 'calendar'] as const
-type Screen = typeof SCREENS[number]
+// Typography — UthmanicHafs (same as Noor Quran)
+const ARABIC_FONT_URL    = '/fonts/UthmanicHafs.woff2'
+const ARABIC_FONT_FAMILY = 'UthmanicHafs'
+const DHIKR_FONT_SIZE    = 20
+const UI_FONT_SIZE       = 11
 
-// ─── Event resolver ───────────────────────────────────────────────────────────
+// General Zikr list — clean text (no tashkeel), full text (no truncation)
+interface ZikrItem { text: string; defaultCount: number }
+const GENERAL_ZIKR: ZikrItem[] = [
+  { text: 'لا اله الا الله', defaultCount: 100 },
+  { text: 'اللهم صل على سيدنا محمد', defaultCount: 100 },
+  { text: 'لا حول ولا قوة الا بالله', defaultCount: 100 },
+  { text: 'سبحان الله', defaultCount: 33 },
+  { text: 'الحمد لله', defaultCount: 33 },
+  { text: 'الله اكبر', defaultCount: 34 },
+  { text: 'سبحان الله وبحمده', defaultCount: 100 },
+  { text: 'سبحان الله العظيم', defaultCount: 100 },
+  { text: 'استغفر الله', defaultCount: 100 },
+  { text: 'حسبنا الله ونعم الوكيل', defaultCount: 100 },
+  { text: 'سبحان الله وبحمده سبحان الله العظيم', defaultCount: 100 },
+]
+
+// State
+type AppMode = 'menu' | 'dhikr' | 'zikr_sel' | 'zikr' | 'tasbih' | 'complete'
+let _bridge: any = null
+let mode: AppMode = 'menu'
+let menuIndex  = 0
+let session: 'morning' | 'evening' = 'morning'
+let azkarList: Dhikr[] = MORNING_AZKAR
+let dhikrIndex = 0
+let tapCount   = 0
+let zikrSelIndex = 0
+let zikrTapCount = 0
+let tasbihCount  = 0
+let fontLoaded   = false
+let lastEventTime  = 0
+let lastSwipeTime  = 0
+const EVENT_DEBOUNCE_MS = 350
+const SWIPE_DEBOUNCE_MS = 400
+
+// Reset confirmation state
+let resetPending = false
+let resetPendingTimer: ReturnType<typeof setTimeout> | null = null
+const RESET_CONFIRM_MS = 3000
+
+// Render queue
+let renderQueue: (() => Promise<void>)[] = []
+let renderRunning  = false
+let renderGeneration = 0
+function enqueueRender(fn: () => Promise<void>): void {
+  renderGeneration++
+  renderQueue = [fn]
+  if (!renderRunning) drainQueue()
+}
+async function drainQueue(): Promise<void> {
+  renderRunning = true
+  while (renderQueue.length > 0) {
+    const next = renderQueue.shift()!
+    try { await next() } catch (e) { console.error('[Azkar] Queue error:', e) }
+  }
+  renderRunning = false
+}
+
+async function getBridge(): Promise<any> {
+  if (!_bridge) _bridge = await waitForEvenAppBridge()
+  return _bridge
+}
+const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
+
+async function ensureFontLoaded(): Promise<void> {
+  if (fontLoaded) return
+  try {
+    const font = new FontFace(ARABIC_FONT_FAMILY, `url(${ARABIC_FONT_URL})`)
+    document.fonts.add(await font.load())
+  } catch (e) {
+    console.warn('[Azkar] Font load failed:', e)
+  }
+  fontLoaded = true
+}
+
+// Strip Uthmanic orthographic marks that render as filled circles on UthmanicHafs canvas
+// Uses the same narrow range as Noor Quran — tashkeel is preserved
+function stripMarkers(text: string): string {
+  return text
+    // Uthmanic Quranic annotation symbols (same range as Noor Quran stripWaqfMarkers)
+    .replace(/[\u06DF-\u06E8\u06EA-\u06ED\u0600-\u0605]/g, '')
+    // Arabic ornamental brackets ﴿ ﴾ (U+FD3E, U+FD3F) — render as circles
+    .replace(/[\uFD3E\uFD3F]/g, '')
+    // Arabic comma U+060C — UthmanicHafs has no glyph for it, renders as circle
+    .replace(/\u060C/g, '')
+    // Arabic semicolon U+061B and Arabic question mark U+061F — same issue
+    .replace(/[\u061B\u061F]/g, '')
+    .replace(/\s+/g, ' ').trim()
+}
+
+// Canvas helpers
+function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas')
+  c.width = w; c.height = h
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, w, h)
+  return [c, ctx]
+}
+function canvasToPngBytes(canvas: HTMLCanvasElement): Uint8Array {
+  const b64 = canvas.toDataURL('image/png').split(',')[1]
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+  return bytes
+}
+function sliceQuadrants(canvas: HTMLCanvasElement): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const quad = (sx: number, sy: number): Uint8Array => {
+    const [t, tc] = makeCanvas(QUAD_W, QUAD_H)
+    tc.drawImage(canvas, sx, sy, QUAD_W, QUAD_H, 0, 0, QUAD_W, QUAD_H)
+    return canvasToPngBytes(t)
+  }
+  return [quad(0, 0), quad(QUAD_W, 0), quad(0, QUAD_H), quad(QUAD_W, QUAD_H)]
+}
+// Justified Arabic text wrapping (same algorithm as Noor Quran)
+function wrapArabicText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  fontSize: number
+): string[] {
+  ctx.font = `${fontSize}px '${ARABIC_FONT_FAMILY}', serif`
+  const paragraphs = text.split('\n')
+  const lines: string[] = []
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/).filter(Boolean)
+    if (words.length === 0) { lines.push(''); continue }
+    let current = ''
+    for (const word of words) {
+      const test = current ? `${current} ${word}` : word
+      if (ctx.measureText(test).width <= maxWidth) {
+        current = test
+      } else {
+        if (current) lines.push(current)
+        current = word
+      }
+    }
+    if (current) lines.push(current)
+  }
+  return lines
+}
+
+function drawJustifiedLine(
+  ctx: CanvasRenderingContext2D,
+  lineText: string,
+  y: number,
+  _isLastLine: boolean,
+  fontSize: number
+): void {
+  // Centred layout — cleaner for dhikr text
+  ctx.font = `${fontSize}px '${ARABIC_FONT_FAMILY}', serif`
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'center'
+  ctx.direction = 'rtl'
+  ctx.fillText(lineText, IMG_W / 2, y)
+}
+
+// drawFooter — full-width footer (menu, dhikr, zikr_sel screens)
+function drawFooter(
+  ctx: CanvasRenderingContext2D,
+  leftText: string,
+  centreText: string,
+  rightText: string
+): void {
+  ctx.strokeStyle = '#444'; ctx.lineWidth = 1
+  ctx.beginPath(); ctx.moveTo(COL_LEFT, TEXT_AREA_H); ctx.lineTo(COL_RIGHT, TEXT_AREA_H); ctx.stroke()
+  const fy = TEXT_AREA_H + FOOTER_H / 2
+  ctx.textBaseline = 'middle'; ctx.fillStyle = '#888'
+  ctx.font = `${UI_FONT_SIZE}px monospace`
+  ctx.direction = 'ltr'
+  if (leftText)   { ctx.textAlign = 'left';  ctx.fillText(leftText,   COL_LEFT,  fy) }
+  if (centreText) { ctx.textAlign = 'center'; ctx.fillText(centreText, IMG_W / 2, fy) }
+  if (rightText)  {
+    ctx.font = `${UI_FONT_SIZE}px '${ARABIC_FONT_FAMILY}', serif`
+    ctx.textAlign = 'right'; ctx.direction = 'rtl'
+    ctx.fillText(rightText, COL_RIGHT, fy)
+  }
+}
+
+// drawHintsLeft — draws hints only into the LEFT half of the bottom row (x 0–200).
+// Used on tasbih/zikr screens so the right half stays a clean counter zone.
+function drawHintsLeft(
+  ctx: CanvasRenderingContext2D,
+  line1: string,
+  line2: string
+): void {
+  // Separator spanning full width — drawn 1px inside the canvas so it is never clipped
+  const SEP_Y = TEXT_AREA_H - 1
+  ctx.strokeStyle = '#444'; ctx.lineWidth = 1
+  ctx.beginPath(); ctx.moveTo(COL_LEFT, SEP_Y); ctx.lineTo(COL_RIGHT, SEP_Y); ctx.stroke()
+  // Vertical divider between left hint area and right counter area
+  ctx.beginPath(); ctx.moveTo(QUAD_W, SEP_Y); ctx.lineTo(QUAD_W, IMG_H); ctx.stroke()
+  const fy1 = SEP_Y + 7
+  const fy2 = SEP_Y + 18
+  ctx.textBaseline = 'top'; ctx.fillStyle = '#888'
+  ctx.font = `${UI_FONT_SIZE}px monospace`; ctx.direction = 'ltr'; ctx.textAlign = 'left'
+  if (line1) ctx.fillText(line1, COL_LEFT, fy1)
+  if (line2) ctx.fillText(line2, COL_LEFT, fy2)
+}
+
+// MENU rendering
+const MENU_ITEMS = [
+  '\u0627\u0644\u0623\u0630\u0643\u0627\u0631 \u0627\u0644\u0635\u0628\u0627\u062d\u064a\u0629',
+  '\u0627\u0644\u0623\u0630\u0643\u0627\u0631 \u0627\u0644\u0645\u0633\u0627\u0626\u064a\u0629',
+  '\u0627\u0644\u0623\u0630\u0643\u0627\u0631 \u0627\u0644\u0639\u0627\u0645\u0629',
+  '\u0639\u062f\u0627\u062f \u0627\u0644\u062a\u0633\u0628\u064a\u062d',
+]
+function renderMenuQuads(): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
+  const rowH = Math.floor(TEXT_AREA_H / MENU_ITEMS.length)
+  MENU_ITEMS.forEach((item, i) => {
+    const isActive = i === menuIndex
+    const y = i * rowH
+    const midY = y + rowH / 2
+    if (isActive) {
+      ctx.fillStyle = '#1a1500'
+      ctx.fillRect(COL_LEFT, y, TEXT_COL_W, rowH)
+    }
+    ctx.fillStyle = isActive ? '#FFD700' : '#666'
+    ctx.font = `${isActive ? DHIKR_FONT_SIZE : DHIKR_FONT_SIZE - 2}px '${ARABIC_FONT_FAMILY}', serif`
+    ctx.textAlign = 'right'; ctx.direction = 'rtl'; ctx.textBaseline = 'middle'
+    ctx.fillText(item, COL_RIGHT - 4, midY)
+  })
+  drawFooter(ctx, '', 'swipe: scroll   tap: select', '')
+  return sliceQuadrants(canvas)
+}
+
+// DHIKR rendering
+function renderDhikrQuads(): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
+  const dhikr = azkarList[dhikrIndex]
+  if (!dhikr) return sliceQuadrants(canvas)
+
+  // Auto-fit font size (strip markers before rendering)
+  const cleanText = stripMarkers(dhikr.text)
+  let fontSize = DHIKR_FONT_SIZE
+  let lines: string[] = []
+  for (let fs = DHIKR_FONT_SIZE; fs >= 11; fs--) {
+    lines = wrapArabicText(ctx, cleanText, TEXT_COL_W, fs)
+    if (lines.length * (fs + 6) <= TEXT_AREA_H) { fontSize = fs; break }
+  }
+  const lineH   = Math.min(Math.floor(TEXT_AREA_H / Math.max(lines.length, 1)), fontSize + 10)
+  const totalTH = lineH * lines.length
+  const startY  = (TEXT_AREA_H - totalTH) / 2
+
+  ctx.fillStyle = '#fff'
+  lines.forEach((line, i) => {
+    const y = startY + i * lineH + lineH / 2
+    const isLast = i === lines.length - 1
+    drawJustifiedLine(ctx, line, y, isLast, fontSize)
+  })
+
+  const beadStr = `${tapCount}/${dhikr.count}`
+  const progStr = `${dhikrIndex + 1}/${azkarList.length}`
+  drawFooter(ctx, beadStr, progStr, '')
+  return sliceQuadrants(canvas)
+}
+
+// ZIKR_SEL rendering
+const ZIKR_VISIBLE = 5
+function renderZikrSelQuads(): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
+  const rowH  = Math.floor(TEXT_AREA_H / ZIKR_VISIBLE)
+  const half  = Math.floor(ZIKR_VISIBLE / 2)
+  const start = Math.max(0, Math.min(zikrSelIndex - half, GENERAL_ZIKR.length - ZIKR_VISIBLE))
+  const visible = GENERAL_ZIKR.slice(start, start + ZIKR_VISIBLE)
+  visible.forEach((item, i) => {
+    const isActive = start + i === zikrSelIndex
+    const y = i * rowH; const midY = y + rowH / 2
+    if (isActive) { ctx.fillStyle = '#1a1500'; ctx.fillRect(COL_LEFT, y, TEXT_COL_W, rowH) }
+    // Show full text — no truncation
+    ctx.fillStyle = isActive ? '#FFD700' : '#888'
+    ctx.font = `${isActive ? DHIKR_FONT_SIZE - 1 : DHIKR_FONT_SIZE - 3}px '${ARABIC_FONT_FAMILY}', serif`
+    ctx.textAlign = 'right'; ctx.direction = 'rtl'; ctx.textBaseline = 'middle'
+    ctx.fillText(item.text, COL_RIGHT - 4, midY)
+    // Count target on left side
+    ctx.fillStyle = isActive ? '#FFD700' : '#555'
+    ctx.font = `${UI_FONT_SIZE}px monospace`
+    ctx.textAlign = 'left'; ctx.direction = 'ltr'
+    ctx.fillText('\u00d7' + String(item.defaultCount), COL_LEFT + 2, midY)
+  })
+  drawFooter(ctx, '', 'swipe: scroll   tap: select', '')
+  return sliceQuadrants(canvas)
+}
+
+// ZIKR rendering (large counter)
+function renderZikrQuads(): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
+  const item = GENERAL_ZIKR[zikrSelIndex]
+  if (!item) return sliceQuadrants(canvas)
+  // Text zone: top 90px
+  const textZoneH = 90
+  const lines = wrapArabicText(ctx, item.text, TEXT_COL_W, DHIKR_FONT_SIZE)
+  const maxLines = Math.floor(textZoneH / (DHIKR_FONT_SIZE + 6))
+  const vis = lines.slice(0, maxLines)
+  const lineH = Math.floor(textZoneH / Math.max(vis.length, 1))
+  ctx.fillStyle = '#fff'
+  vis.forEach((line, i) => {
+    drawJustifiedLine(ctx, line, i * lineH + lineH / 2, i === vis.length - 1, DHIKR_FONT_SIZE)
+  })
+  ctx.strokeStyle = '#333'; ctx.lineWidth = 1
+  ctx.beginPath(); ctx.moveTo(COL_LEFT, textZoneH + 2); ctx.lineTo(COL_RIGHT, textZoneH + 2); ctx.stroke()
+  drawHintsLeft(ctx, 'tap: count', '↑ swipe: reset')
+  return sliceQuadrants(canvas)
+}
+
+// Fast counter quad — renders only the bottom-right quad (200×100).
+// Pure counter zone: no hint text — hints live in the bottom-left quad (static).
+function renderCounterQuad(count: number, total: number): Uint8Array {
+  const [canvas, ctx] = makeCanvas(QUAD_W, QUAD_H)
+  // Large counter number — centred in the full 100px height
+  ctx.fillStyle = '#FFD700'
+  ctx.font = 'bold 52px monospace'
+  ctx.textAlign = 'center'; ctx.direction = 'ltr'; ctx.textBaseline = 'middle'
+  ctx.fillText(String(count), QUAD_W / 2, QUAD_H / 2)
+  // Small remaining label below — only for zikr (total > 0)
+  if (total > 0) {
+    const remaining = total - count
+    ctx.fillStyle = '#555'; ctx.font = '11px monospace'
+    ctx.fillText(remaining > 0 ? `${remaining} left` : 'done ✓', QUAD_W / 2, QUAD_H / 2 + 32)
+  }
+  return canvasToPngBytes(canvas)
+}
+
+// Reset confirmation quad — shown after first swipe, prompts second swipe to confirm
+function renderResetConfirmQuad(): Uint8Array {
+  const [canvas, ctx] = makeCanvas(QUAD_W, QUAD_H)
+  ctx.fillStyle = '#FF4444'
+  ctx.font = 'bold 13px monospace'
+  ctx.textAlign = 'center'; ctx.direction = 'ltr'; ctx.textBaseline = 'middle'
+  ctx.fillText('swipe up again', QUAD_W / 2, QUAD_H * 0.35)
+  ctx.fillText('to reset', QUAD_W / 2, QUAD_H * 0.35 + 18)
+  ctx.fillStyle = '#555'; ctx.font = '11px monospace'
+  ctx.fillText('(tap to cancel)', QUAD_W / 2, QUAD_H * 0.35 + 38)
+  ctx.strokeStyle = '#444'; ctx.lineWidth = 1
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(QUAD_W, 0); ctx.stroke()
+  return canvasToPngBytes(canvas)
+}
+
+function clearResetPending(): void {
+  resetPending = false
+  if (resetPendingTimer !== null) { clearTimeout(resetPendingTimer); resetPendingTimer = null }
+}
+// Fast counter update for tasbih — only bottom-right quad
+function renderTasbihCounterQuad(count: number): Uint8Array {
+  return renderCounterQuad(count, 0)
+}
+// Fast counter update for zikr — only bottom-right quad
+function renderZikrCounterQuad(count: number): Uint8Array {
+  const item = GENERAL_ZIKR[zikrSelIndex]
+  const total = item ? item.defaultCount : 0
+  return renderCounterQuad(count, total)
+}
+// Fast counter update for dhikr — only bottom-right quad
+function renderDhikrCounterQuad(count: number, total: number): Uint8Array {
+  return renderCounterQuad(count, total)
+}
+
+// TASBIH rendering
+function renderTasbihQuads(): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
+  ctx.fillStyle = '#FFD700'
+  ctx.font = `${DHIKR_FONT_SIZE}px '${ARABIC_FONT_FAMILY}', serif`
+  ctx.textAlign = 'center'; ctx.direction = 'rtl'; ctx.textBaseline = 'middle'
+  ctx.fillText('\u0639\u062f\u0627\u062f \u0627\u0644\u062a\u0633\u0628\u064a\u062d', IMG_W / 2, 80)
+  drawHintsLeft(ctx, 'tap: count', '↑ swipe: reset')
+  return sliceQuadrants(canvas)
+}
+
+// COMPLETE rendering
+function renderCompleteQuads(): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] {
+  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
+  ctx.fillStyle = '#FFD700'
+  ctx.font = `bold ${DHIKR_FONT_SIZE + 6}px '${ARABIC_FONT_FAMILY}', serif`
+  ctx.textAlign = 'center'; ctx.direction = 'rtl'; ctx.textBaseline = 'middle'
+  ctx.fillText('\u0623\u062d\u0633\u0646\u062a', IMG_W / 2, 80)
+  ctx.fillStyle = '#888'
+  ctx.font = `${DHIKR_FONT_SIZE}px '${ARABIC_FONT_FAMILY}', serif`
+  ctx.fillText('\u0627\u0643\u062a\u0645\u0644\u062a \u0627\u0644\u0623\u0630\u0643\u0627\u0631', IMG_W / 2, 120)
+  return sliceQuadrants(canvas)
+}
+
+// SDK helpers
+async function sendImage(id: number, name: string, data: Uint8Array): Promise<void> {
+  const bridge = await getBridge()
+  await Promise.race([
+    bridge.updateImageRawData(new ImageRawDataUpdate({ containerID: id, containerName: name, imageData: data })),
+    new Promise<void>(r => setTimeout(r, 400)),
+  ])
+}
+async function sendQuads(tiles: [Uint8Array, Uint8Array, Uint8Array, Uint8Array]): Promise<void> {
+  const [tl, tr, bl, br] = tiles
+  // Sequential sends — parallel BLE calls crash iOS WKWebView
+  await sendImage(1, 'quad_tl', tl)
+  await sendImage(2, 'quad_tr', tr)
+  await sendImage(3, 'quad_bl', bl)
+  await sendImage(4, 'quad_br', br)
+}
+async function sendCounterQuad(data: Uint8Array): Promise<void> {
+  await sendImage(4, 'quad_br', data)
+}
+
+async function setupContainers(): Promise<void> {
+  const bridge = await getBridge()
+  await bridge.createStartUpPageContainer(new CreateStartUpPageContainer({
+    containerTotalNum: 5,
+    textObject: [
+      new TextContainerProperty({
+        xPosition: 0, yPosition: 0, width: DISPLAY_W, height: DISPLAY_H,
+        borderWidth: 0, borderColor: 0, paddingLength: 0,
+        containerID: 5, containerName: 'evt', content: '', isEventCapture: 1,
+      }),
+    ],
+    imageObject: [
+      new ImageContainerProperty({ xPosition: IMG_OFFSET_X,          yPosition: IMG_OFFSET_Y,          width: QUAD_W, height: QUAD_H, containerID: 1, containerName: 'quad_tl' }),
+      new ImageContainerProperty({ xPosition: IMG_OFFSET_X + QUAD_W, yPosition: IMG_OFFSET_Y,          width: QUAD_W, height: QUAD_H, containerID: 2, containerName: 'quad_tr' }),
+      new ImageContainerProperty({ xPosition: IMG_OFFSET_X,          yPosition: IMG_OFFSET_Y + QUAD_H, width: QUAD_W, height: QUAD_H, containerID: 3, containerName: 'quad_bl' }),
+      new ImageContainerProperty({ xPosition: IMG_OFFSET_X + QUAD_W, yPosition: IMG_OFFSET_Y + QUAD_H, width: QUAD_W, height: QUAD_H, containerID: 4, containerName: 'quad_br' }),
+    ],
+  }))
+  await delay(600)
+}
+
+function updateCounterFast(count: number, isTasbih: boolean): void {
+  enqueueRender(async () => {
+    const gen = renderGeneration
+    let data: Uint8Array
+    if (isTasbih) {
+      data = renderTasbihCounterQuad(count)
+    } else if (mode === 'zikr') {
+      data = renderZikrCounterQuad(count)
+    } else if (mode === 'dhikr') {
+      const dhikr = azkarList[dhikrIndex]
+      data = renderDhikrCounterQuad(count, dhikr ? dhikr.count : 0)
+    } else {
+      data = renderCounterQuad(count, 0)
+    }
+    if (gen !== renderGeneration) return
+    await sendCounterQuad(data)
+  })
+}
+
+function resumeRender(): void {
+  enqueueRender(async () => {
+    await ensureFontLoaded()
+    const gen = renderGeneration
+    let quads: [Uint8Array, Uint8Array, Uint8Array, Uint8Array]
+    switch (mode) {
+      case 'menu':     quads = renderMenuQuads();     break
+      case 'dhikr':    quads = renderDhikrQuads();    break
+      case 'zikr_sel': quads = renderZikrSelQuads();  break
+      case 'zikr':     quads = renderZikrQuads();     break
+      case 'tasbih':   quads = renderTasbihQuads();   break
+      case 'complete': quads = renderCompleteQuads(); break
+      default:         quads = renderMenuQuads()
+    }
+    if (gen !== renderGeneration) return
+    await sendQuads(quads)
+    // After full render on tasbih/zikr, immediately paint the counter into the bottom-right quad
+    // so it is never blank waiting for the first tap
+    if (mode === 'tasbih') await sendCounterQuad(renderTasbihCounterQuad(tasbihCount))
+    else if (mode === 'zikr') await sendCounterQuad(renderZikrCounterQuad(zikrTapCount))
+  })
+}
+
+// Bookmark
+const BM_KEY = 'noor_azkar_v2_bookmark'
+function saveBookmark(): void {
+  try { localStorage.setItem(BM_KEY, JSON.stringify({ session, dhikrIndex, tapCount })) } catch (_) {}
+}
+function loadBookmark(): void {
+  try {
+    const raw = localStorage.getItem(BM_KEY)
+    if (!raw) return
+    const bm = JSON.parse(raw)
+    if (bm.session === 'morning' || bm.session === 'evening') {
+      session    = bm.session
+      azkarList  = session === 'morning' ? MORNING_AZKAR : EVENING_AZKAR
+      dhikrIndex = Math.min(bm.dhikrIndex ?? 0, azkarList.length - 1)
+      tapCount   = bm.tapCount ?? 0
+    }
+  } catch (_) {}
+}
+
+// G2 single-tap fix (same as Noor Quran / Noor Prayer)
 function resolveEventType(event: any): number | null {
   const candidates = [
     event?.jsonData?.eventType,
@@ -54,663 +549,190 @@ function resolveEventType(event: any): number | null {
     if (resolved !== null && resolved !== undefined) return resolved as number
     if (typeof raw === 'number') return raw
   }
+  if (
+    (event?.sysEvent?.eventSource !== undefined || event?.jsonData?.eventSource !== undefined) &&
+    event?.sysEvent?.eventType === undefined &&
+    event?.jsonData?.eventType === undefined
+  ) return 0
   return null
 }
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-interface Prayer {
-  name: string
-  time: string
-}
-
-interface HijriMonthData {
-  day: number
-  month: number
-  monthName: string
-  year: number
-  daysInMonth: number
-  firstWeekday: number
-}
-
-interface PrayerData {
-  prayers: Prayer[]
-  cityLabel: string
-  hijriDate: string
-  gregDate: string
-  timezone: string
-  hijriMonth: HijriMonthData
-}
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-const LONDON_API_KEY = 'e8137a30-6de0-4b86-a1b5-6e0a7a8d582b'
-
-const toMins = (s: string): number => {
-  if (!s) return 9999
-  const [h, m] = s.split(':').map(Number)
-  return h * 60 + m
-}
-
-const minsToCountdown = (mins: number): string => {
-  if (mins <= 0) return 'Now!'
-  const h = Math.floor(mins / 60)
-  const m = mins % 60
-  if (h === 0) return `${m}m`
-  if (m === 0) return `${h}h`
-  return `${h}h${String(m).padStart(2, '0')}`
-}
-
-const getCityTime = (timezone: string): Date => {
-  const now = new Date()
-  return new Date(now.toLocaleString('en-US', { timeZone: timezone }))
-}
-
-const fetchWithTimeout = async (url: string, ms = 12000): Promise<Response> => {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), ms)
-  try {
-    const res = await fetch(url, { signal: controller.signal })
-    clearTimeout(timer)
-    return res
-  } catch (e) {
-    clearTimeout(timer)
-    throw e
+function enterSection(): void {
+  switch (menuIndex) {
+    case 0: session = 'morning'; azkarList = MORNING_AZKAR; dhikrIndex = 0; tapCount = 0; loadBookmark(); mode = 'dhikr'; break
+    case 1: session = 'evening'; azkarList = EVENING_AZKAR; dhikrIndex = 0; tapCount = 0; loadBookmark(); mode = 'dhikr'; break
+    case 2: zikrSelIndex = 0; mode = 'zikr_sel'; break
+    case 3: tasbihCount = 0; mode = 'tasbih'; break
   }
+  resumeRender()
 }
 
-// ─── Canvas helpers ───────────────────────────────────────────────────────────
-
-type CanvasPair = [HTMLCanvasElement, CanvasRenderingContext2D]
-
-const makeCanvas = (w: number, h: number): CanvasPair => {
-  const c = document.createElement('canvas')
-  c.width = w; c.height = h
-  const ctx = c.getContext('2d')!
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, w, h)
-  ctx.fillStyle = '#fff'
-  return [c, ctx]
-}
-
-const canvasToPngBytes = (canvas: HTMLCanvasElement): Uint8Array => {
-  const b64 = canvas.toDataURL('image/png').split(',')[1]
-  const bin = atob(b64)
-  const bytes = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-  return bytes
-}
-
-/** Slice the 400×200 canvas into 4 quadrant PNGs (TL, TR, BL, BR) */
-const sliceQuadrants = (canvas: HTMLCanvasElement): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] => {
-  const quad = (sx: number, sy: number): Uint8Array => {
-    const [t, tc] = makeCanvas(QUAD_W, QUAD_H)
-    tc.drawImage(canvas, sx, sy, QUAD_W, QUAD_H, 0, 0, QUAD_W, QUAD_H)
-    return canvasToPngBytes(t)
-  }
-  return [
-    quad(0,      0),       // TL
-    quad(QUAD_W, 0),       // TR
-    quad(0,      QUAD_H),  // BL
-    quad(QUAD_W, QUAD_H),  // BR
-  ]
-}
-
-const drawSeparator = (ctx: CanvasRenderingContext2D, y: number, x0 = 4, x1 = IMG_W - 4) => {
-  ctx.strokeStyle = '#333'; ctx.lineWidth = 1
-  ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke()
-}
-
-// ─── API ──────────────────────────────────────────────────────────────────────
-
-const getPrayerData = async (city: string): Promise<PrayerData> => {
-  const today = new Date()
-  const dd = String(today.getDate()).padStart(2, '0')
-  const mm = String(today.getMonth() + 1).padStart(2, '0')
-  const yyyy = today.getFullYear()
-  const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
-  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
-  const gregDate = `${days[today.getDay()]} ${today.getDate()} ${months[today.getMonth()]} ${yyyy}`
-
-  let prayers: Prayer[], cityLabel: string, timezone: string, hijriDate: string
-  let hijriDay: number, hijriMonth: number, hijriYear: number, hijriMonthName: string
-
-  if (city === 'london') {
-    const dateStr = `${yyyy}-${mm}-${dd}`
-    const res = await fetchWithTimeout(
-      `https://www.londonprayertimes.com/api/times/?format=json&key=${LONDON_API_KEY}&date=${dateStr}&24hours=true`
-    )
-    const t = await res.json()
-    cityLabel = 'London'
-    timezone  = 'Europe/London'
-    prayers = [
-      { name: 'Fajr',    time: t.fajr },
-      { name: 'Sunrise', time: t.sunrise },
-      { name: 'Dhuhr',   time: t.dhuhr },
-      { name: 'Asr',     time: t.asr },
-      { name: 'Maghrib', time: t.magrib },
-      { name: 'Isha',    time: t.isha },
-    ]
-    const hRes  = await fetchWithTimeout(
-      `https://api.aladhan.com/v1/timingsByCity/${dd}-${mm}-${yyyy}?city=London&country=United+Kingdom&method=1`
-    )
-    const hData = await hRes.json()
-    const hijri = hData.data.date.hijri
-    hijriDay   = parseInt(hijri.day)
-    hijriMonth = parseInt(hijri.month.number)
-    hijriYear  = parseInt(hijri.year)
-    hijriMonthName = hijri.month.en
-    hijriDate  = `${hijri.day} ${hijriMonthName} ${hijri.year} AH`
-  } else {
-    const cityName = city.charAt(0).toUpperCase() + city.slice(1)
-    let res  = await fetchWithTimeout(
-      `https://api.aladhan.com/v1/timingsByCity/${dd}-${mm}-${yyyy}?city=${encodeURIComponent(cityName)}&method=1`
-    )
-    let data = await res.json()
-
-    if (!data.data?.timings) {
-      res  = await fetchWithTimeout(
-        `https://api.aladhan.com/v1/timingsByCity/${dd}-${mm}-${yyyy}?city=${encodeURIComponent(cityName)}&country=${encodeURIComponent(cityName)}&method=1`
-      )
-      data = await res.json()
+function incrementDhikr(): void {
+  const dhikr = azkarList[dhikrIndex]
+  if (!dhikr) return
+  tapCount++
+  if (tapCount >= dhikr.count) {
+    dhikrIndex++; tapCount = 0
+    if (dhikrIndex >= azkarList.length) {
+      mode = 'complete'; resumeRender()
+      setTimeout(() => getBridge().then(b => b.shutDownPageContainer(1)).catch(() => {}), 3000)
+      return
     }
-
-    if (!data.data?.timings) throw new Error(`City not found: ${cityName}`)
-
-    timezone  = data.data.meta?.timezone || 'UTC'
-    const t   = data.data.timings
-    const hijri = data.data.date.hijri
-    cityLabel  = cityName
-    hijriDay   = parseInt(hijri.day)
-    hijriMonth = parseInt(hijri.month.number)
-    hijriYear  = parseInt(hijri.year)
-    hijriMonthName = hijri.month.en
-    hijriDate  = `${hijri.day} ${hijriMonthName} ${hijri.year} AH`
-    prayers = [
-      { name: 'Fajr',    time: t.Fajr },
-      { name: 'Sunrise', time: t.Sunrise },
-      { name: 'Dhuhr',   time: t.Dhuhr },
-      { name: 'Asr',     time: t.Asr },
-      { name: 'Maghrib', time: t.Maghrib },
-      { name: 'Isha',    time: t.Isha },
-    ]
+    saveBookmark(); resumeRender()  // advance to next dhikr — full redraw
+    return
   }
+  saveBookmark(); resumeRender()
+}
 
-  // Fetch Hijri month calendar for accurate grid
-  let daysInMonth = 29
-  let firstWeekday = 0
-  try {
-    const calRes  = await fetchWithTimeout(
-      `https://api.aladhan.com/v1/hToGCalendar/${hijriMonth}/${hijriYear}`
-    )
-    const calData = await calRes.json()
-    if (calData.data && Array.isArray(calData.data)) {
-      daysInMonth = calData.data.length
-      const firstGreg = calData.data[0]?.gregorian?.date
-      if (firstGreg) {
-        const parts = firstGreg.split('-')
-        const d = new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]))
-        firstWeekday = d.getDay()
+async function setupNavigation(): Promise<void> {
+  const bridge = await getBridge()
+  bridge.onEvenHubEvent((event: any) => {
+    const eventType = resolveEventType(event)
+    if (eventType === null) return
+    const now = Date.now()
+    const isTap = eventType === 0 || eventType === 3
+    if (isTap && (now - lastEventTime) < EVENT_DEBOUNCE_MS) return
+    if (isTap) lastEventTime = now
+
+    switch (eventType) {
+      case 1: { // swipe right
+        const t = Date.now()
+        if (t - lastSwipeTime < SWIPE_DEBOUNCE_MS) break
+        lastSwipeTime = t
+        if (mode === 'menu')     { menuIndex = (menuIndex - 1 + MENU_ITEMS.length) % MENU_ITEMS.length; resumeRender() }
+        else if (mode === 'dhikr')    { if (dhikrIndex > 0) { dhikrIndex--; tapCount = 0; saveBookmark(); resumeRender() } }
+        else if (mode === 'zikr_sel') { if (zikrSelIndex > 0) { zikrSelIndex--; resumeRender() } }
+        else if (mode === 'tasbih' || mode === 'zikr') {
+          if (resetPending) {
+            // Second swipe — confirmed reset
+            clearResetPending()
+            if (mode === 'tasbih') { tasbihCount = 0 } else { zikrTapCount = 0 }
+            resumeRender()
+          } else {
+            // First swipe — show confirmation prompt
+            resetPending = true
+            enqueueRender(async () => { await sendCounterQuad(renderResetConfirmQuad()) })
+            resetPendingTimer = setTimeout(() => {
+              // Timed out — cancel reset, restore normal counter
+              clearResetPending()
+              updateCounterFast(mode === 'tasbih' ? tasbihCount : zikrTapCount, mode === 'tasbih')
+            }, RESET_CONFIRM_MS)
+          }
+        }
+        break
+      }
+      case 2: { // swipe left
+        const t = Date.now()
+        if (t - lastSwipeTime < SWIPE_DEBOUNCE_MS) break
+        lastSwipeTime = t
+        if (mode === 'menu')     { menuIndex = (menuIndex + 1) % MENU_ITEMS.length; resumeRender() }
+        else if (mode === 'dhikr')    { if (dhikrIndex < azkarList.length - 1) { dhikrIndex++; tapCount = 0; saveBookmark(); resumeRender() } }
+        else if (mode === 'zikr_sel') { if (zikrSelIndex < GENERAL_ZIKR.length - 1) { zikrSelIndex++; resumeRender() } }
+        break
+      }
+      case 0: { // single tap
+        if (mode === 'menu')     { enterSection() }
+        else if (mode === 'dhikr')    { incrementDhikr() }
+        else if (mode === 'zikr_sel') { zikrTapCount = 0; mode = 'zikr'; resumeRender() }
+        else if (mode === 'zikr') {
+          if (resetPending) { clearResetPending(); updateCounterFast(zikrTapCount, false) }
+          else { zikrTapCount++; updateCounterFast(zikrTapCount, false) }
+        }
+        else if (mode === 'tasbih') {
+          if (resetPending) { clearResetPending(); updateCounterFast(tasbihCount, true) }
+          else { tasbihCount++; updateCounterFast(tasbihCount, true) }
+        }
+        break
+      }
+      case 3: { // double tap
+        if (mode === 'menu') { bridge.shutDownPageContainer(1) }
+        else if (mode === 'dhikr')    { mode = 'menu'; menuIndex = session === 'evening' ? 1 : 0; resumeRender() }
+        else if (mode === 'tasbih')   { mode = 'menu'; menuIndex = 3; resumeRender() }
+        else if (mode === 'zikr')     { mode = 'zikr_sel'; resumeRender() }
+        else if (mode === 'zikr_sel') { mode = 'menu'; menuIndex = 2; resumeRender() }
+        break
+      }
+      case 4: { // foreground resume — re-init containers to fix freeze after inactivity
+        fontLoaded = false
+        setupContainers().then(() => {
+          resumeRender()
+          setTimeout(() => resumeRender(), 900)
+        }).catch(() => {
+          resumeRender()
+        })
+        break
       }
     }
-  } catch (_) {
-    firstWeekday = (today.getDay() - ((hijriDay - 1) % 7) + 7) % 7
-  }
-
-  return {
-    prayers, cityLabel, hijriDate, gregDate, timezone,
-    hijriMonth: {
-      day: hijriDay, month: hijriMonth, monthName: hijriMonthName,
-      year: hijriYear, daysInMonth, firstWeekday,
-    },
-  }
-}
-
-// ─── Screen renderers ─────────────────────────────────────────────────────────
-//
-// All screens render onto a 400×200 canvas which is then sliced into 4 quadrants.
-//
-// Layout zones on the 400×200 canvas:
-//   Header:  y 0–22   (title + hijri/greg date + time)
-//   Sep:     y 23
-//   Body:    y 25–178
-//   Sep:     y 179
-//   Footer:  y 181–199 (hint text)
-//
-
-const renderMainScreen = (data: PrayerData): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] => {
-  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
-  const cityTime = getCityTime(data.timezone)
-  const nowMins  = cityTime.getHours() * 60 + cityTime.getMinutes()
-  const timeNow  = `${String(cityTime.getHours()).padStart(2,'0')}:${String(cityTime.getMinutes()).padStart(2,'0')}`
-
-  const prayerOnly = data.prayers.filter(p => p.name !== 'Sunrise')
-  let nextIdx = prayerOnly.findIndex(p => toMins(p.time) > nowMins)
-  if (nextIdx === -1) nextIdx = 0
-  const nextName = prayerOnly[nextIdx].name
-
-  // ── Header ──────────────────────────────────────────────────────────────────
-  // Row 1: title + time (right)
-  ctx.font = FONT_TITLE; ctx.fillStyle = '#fff'
-  ctx.textAlign = 'left'; ctx.textBaseline = 'top'
-  ctx.fillText(`${data.cityLabel}  ·  Prayer Times`, 6, 4)
-
-  ctx.font = FONT_TITLE; ctx.fillStyle = '#ffcc00'
-  ctx.textAlign = 'right'
-  ctx.fillText(timeNow, IMG_W - 6, 4)
-
-  // Row 2: hijri + gregorian date
-  ctx.font = FONT_HEADER; ctx.fillStyle = '#666'
-  ctx.textAlign = 'left'
-  ctx.fillText(data.hijriDate, 6, 22)
-  ctx.textAlign = 'right'
-  ctx.fillText(data.gregDate, IMG_W - 6, 22)
-
-  drawSeparator(ctx, 36)
-
-  // ── Prayer rows ─────────────────────────────────────────────────────────────
-  // 6 prayers × 25px row height = 150px, starting at y=40  → ends at y=190
-  const ROW_H  = 25
-  const ROW_Y0 = 40
-  const TIME_X = IMG_W - 8
-
-  data.prayers.forEach((p, i) => {
-    const y         = ROW_Y0 + i * ROW_H
-    const isNext    = p.name === nextName
-    const isSunrise = p.name === 'Sunrise'
-
-    if (isNext) {
-      ctx.fillStyle = '#1e1600'
-      ctx.fillRect(2, y - 1, IMG_W - 4, ROW_H)
-    }
-
-    // Prayer name
-    ctx.font = isNext ? FONT_BOLD : (isSunrise ? FONT_HEADER : FONT_BODY)
-    ctx.fillStyle = isNext ? '#ffcc00' : (isSunrise ? '#444' : '#ccc')
-    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
-    ctx.fillText(p.name, 10, y + ROW_H / 2)
-
-    // Time
-    ctx.font = isNext ? FONT_BOLD : (isSunrise ? FONT_HEADER : FONT_BODY)
-    ctx.fillStyle = isNext ? '#ffcc00' : (isSunrise ? '#444' : '#888')
-    ctx.textAlign = 'right'
-    ctx.fillText(p.time, TIME_X - (isNext ? 18 : 0), y + ROW_H / 2)
-
-    // Next-prayer indicator arrow
-    if (isNext) {
-      ctx.fillStyle = '#ffcc00'
-      ctx.font = FONT_BOLD
-      ctx.textAlign = 'right'
-      ctx.fillText('▶', TIME_X, y + ROW_H / 2)
-    }
   })
-
-  // ── Footer ───────────────────────────────────────────────────────────────────
-  drawSeparator(ctx, IMG_H - 14)
-  ctx.font = FONT_HINT; ctx.fillStyle = '#444'
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'
-  ctx.fillText('tap: next screen  |  double-tap: exit', IMG_W / 2, IMG_H - 2)
-
-  return sliceQuadrants(canvas)
 }
 
-const renderCountdownScreen = (data: PrayerData): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] => {
-  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
-  const cityTime = getCityTime(data.timezone)
-  const nowMins  = cityTime.getHours() * 60 + cityTime.getMinutes()
-  const timeNow  = `${String(cityTime.getHours()).padStart(2,'0')}:${String(cityTime.getMinutes()).padStart(2,'0')}`
-
-  const prayerOnly = data.prayers.filter(p => p.name !== 'Sunrise')
-  let nextIdx = prayerOnly.findIndex(p => toMins(p.time) > nowMins)
-  if (nextIdx === -1) nextIdx = 0
-  const next    = prayerOnly[nextIdx]
-  const prevIdx = nextIdx === 0 ? prayerOnly.length - 1 : nextIdx - 1
-  const prev    = prayerOnly[prevIdx]
-
-  let minsLeft = toMins(next.time) - nowMins
-  if (minsLeft < 0) minsLeft += 24 * 60
-
-  let totalGap = toMins(next.time) - toMins(prev.time)
-  if (totalGap <= 0) totalGap += 24 * 60
-  const elapsed = Math.max(0, totalGap - minsLeft)
-  const pct     = Math.round((elapsed / totalGap) * 100)
-
-  // ── Header ───────────────────────────────────────────────────────────────────
-  ctx.font = FONT_TITLE; ctx.fillStyle = '#fff'
-  ctx.textAlign = 'left'; ctx.textBaseline = 'top'
-  ctx.fillText(`${data.cityLabel}  ·  Countdown`, 6, 4)
-
-  ctx.font = FONT_TITLE; ctx.fillStyle = '#ffcc00'
-  ctx.textAlign = 'right'
-  ctx.fillText(timeNow, IMG_W - 6, 4)
-
-  ctx.font = FONT_HEADER; ctx.fillStyle = '#666'
-  ctx.textAlign = 'left'
-  ctx.fillText(data.hijriDate, 6, 22)
-  ctx.textAlign = 'right'
-  ctx.fillText(data.gregDate, IMG_W - 6, 22)
-
-  drawSeparator(ctx, 36)
-
-  // ── Prev → Next labels ───────────────────────────────────────────────────────
-  ctx.font = FONT_BODY; ctx.fillStyle = '#555'
-  ctx.textAlign = 'left'; ctx.textBaseline = 'top'
-  ctx.fillText(`${prev.name}  ${prev.time}`, 10, 42)
-
-  ctx.font = FONT_BOLD; ctx.fillStyle = '#ffcc00'
-  ctx.textAlign = 'right'
-  ctx.fillText(`${next.name}  ${next.time}`, IMG_W - 10, 42)
-
-  // ── Progress bar ─────────────────────────────────────────────────────────────
-  const BAR_Y = 64
-  const BAR_H = 12
-  const BAR_W = IMG_W - 20
-  const filled = Math.round((pct / 100) * BAR_W)
-
-  ctx.fillStyle = '#1a1a1a'
-  ctx.fillRect(10, BAR_Y, BAR_W, BAR_H)
-  ctx.fillStyle = '#ffcc00'
-  ctx.fillRect(10, BAR_Y, filled, BAR_H)
-  ctx.strokeStyle = '#333'; ctx.lineWidth = 1
-  ctx.strokeRect(10, BAR_Y, BAR_W, BAR_H)
-
-  ctx.font = FONT_HEADER; ctx.fillStyle = '#666'
-  ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-  ctx.fillText(`${pct}% elapsed`, IMG_W / 2, BAR_Y + BAR_H + 4)
-
-  // ── Big countdown ─────────────────────────────────────────────────────────────
-  ctx.font = FONT_LARGE; ctx.fillStyle = '#ffcc00'
-  ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-  ctx.fillText(minsToCountdown(minsLeft), IMG_W / 2, 92)
-
-  ctx.font = FONT_MED; ctx.fillStyle = '#aaa'
-  ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-  ctx.fillText(`until ${next.name}`, IMG_W / 2, 138)
-
-  // ── Footer ───────────────────────────────────────────────────────────────────
-  drawSeparator(ctx, IMG_H - 14)
-  ctx.font = FONT_HINT; ctx.fillStyle = '#444'
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'
-  ctx.fillText('tap: next screen  |  double-tap: exit', IMG_W / 2, IMG_H - 2)
-
-  return sliceQuadrants(canvas)
+// Register companion UI bridge EARLY so it responds even during init
+;(window as any).noor = {
+  setSession(s: string) {
+    if (s === 'morning')      { menuIndex = 0; session = 'morning'; azkarList = MORNING_AZKAR; dhikrIndex = 0; tapCount = 0; mode = 'dhikr' }
+    else if (s === 'evening') { menuIndex = 1; session = 'evening'; azkarList = EVENING_AZKAR; dhikrIndex = 0; tapCount = 0; mode = 'dhikr' }
+    else if (s === 'zikr')    { menuIndex = 2; zikrSelIndex = 0; mode = 'zikr_sel' }
+    else if (s === 'tasbih')  { menuIndex = 3; tasbihCount = 0; mode = 'tasbih' }
+    else                      { mode = 'menu' }
+    saveBookmark(); resumeRender()
+  },
+  getStatus() {
+    return { mode, session, dhikrIndex, tapCount, total: azkarList.length, zikrTapCount, tasbihCount }
+  },
+  exit() {
+    getBridge().then(b => b.shutDownPageContainer(0)).catch(() => {})
+  },
+  reregister() {
+    setupNavigation().catch(() => {})
+    resumeRender()
+  },
 }
 
-const renderCalendarScreen = (data: PrayerData): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] => {
-  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
-  const hm = data.hijriMonth
-
-  // ── Header ───────────────────────────────────────────────────────────────────
-  ctx.font = FONT_TITLE; ctx.fillStyle = '#fff'
-  ctx.textAlign = 'left'; ctx.textBaseline = 'top'
-  ctx.fillText(`${hm.monthName} ${hm.year} AH`, 6, 4)
-
-  ctx.font = FONT_HEADER; ctx.fillStyle = '#666'
-  ctx.textAlign = 'right'
-  ctx.fillText(data.gregDate, IMG_W - 6, 22)
-
-  drawSeparator(ctx, 36)
-
-  // ── Calendar grid ─────────────────────────────────────────────────────────────
-  // 7 columns × 52px = 364px; centred in 400px → x0 = 18
-  const DAYS_HDR = ['Su','Mo','Tu','We','Th','Fr','Sa']
-  const CELL_W   = 52
-  const GRID_W   = CELL_W * 7          // 364px
-  const GRID_X0  = (IMG_W - GRID_W) / 2  // 18
-  const GRID_Y0  = 40
-  const ROW_H    = 24
-
-  // Day-of-week headers
-  ctx.font = FONT_CAL_HDR
-  ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-  DAYS_HDR.forEach((d, i) => {
-    const x = GRID_X0 + i * CELL_W + CELL_W / 2
-    ctx.fillStyle = i === 5 ? '#ffcc00' : '#555'
-    ctx.fillText(d, x, GRID_Y0)
-  })
-
-  let col = hm.firstWeekday
-  let row = 1
-  let lastRowUsed = 1
-
-  for (let d = 1; d <= hm.daysInMonth; d++) {
-    const x = GRID_X0 + col * CELL_W + CELL_W / 2
-    const y = GRID_Y0 + row * ROW_H + 2
-    const isToday = d === hm.day
-
-    if (isToday) {
-      ctx.fillStyle = '#ffcc00'
-      ctx.beginPath()
-      ctx.arc(x, y + 6, 10, 0, Math.PI * 2)
-      ctx.fill()
-    }
-
-    ctx.font = isToday ? FONT_CAL_TODAY : FONT_CAL_DAY
-    ctx.fillStyle = isToday ? '#000' : (col === 5 ? '#ffcc00' : '#ccc')
-    ctx.textAlign = 'center'; ctx.textBaseline = 'top'
-    ctx.fillText(String(d), x, y)
-
-    lastRowUsed = row
-    col++
-    if (col === 7) { col = 0; row++ }
-  }
-
-  // ── Footer ── drawn below the last calendar row, never overlapping ────────────
-  // Last row bottom edge: GRID_Y0 + lastRowUsed * ROW_H + 2 + 14 (font height)
-  const lastRowBottom = GRID_Y0 + lastRowUsed * ROW_H + 18
-  const sepY = Math.max(lastRowBottom + 3, IMG_H - 16)
-  // If the grid is too tall to fit a footer, skip the separator and just show hint
-  if (sepY < IMG_H - 2) {
-    drawSeparator(ctx, sepY)
-    ctx.font = FONT_HINT; ctx.fillStyle = '#444'
-    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'
-    ctx.fillText('tap: next screen  |  double-tap: exit', IMG_W / 2, IMG_H - 2)
-  }
-
-  return sliceQuadrants(canvas)
-}
-
-const renderLoadingScreen = (city: string): [Uint8Array, Uint8Array, Uint8Array, Uint8Array] => {
-  const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
-  ctx.font = 'bold 22px sans-serif'; ctx.fillStyle = '#fff'
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-  ctx.fillText('Noor Prayer', IMG_W / 2, IMG_H / 2 - 16)
-  ctx.font = FONT_BODY; ctx.fillStyle = '#888'
-  ctx.fillText(`Loading ${city.charAt(0).toUpperCase() + city.slice(1)}...`, IMG_W / 2, IMG_H / 2 + 12)
-  return sliceQuadrants(canvas)
-}
-
-// ─── State ────────────────────────────────────────────────────────────────────
-
-let bridge: any = null
-let currentScreen: Screen = 'main'
-let cachedData: PrayerData | null = null
-
-let cachedMainTiles:      [Uint8Array, Uint8Array, Uint8Array, Uint8Array] | null = null
-let cachedCountdownTiles: [Uint8Array, Uint8Array, Uint8Array, Uint8Array] | null = null
-let cachedCalendarTiles:  [Uint8Array, Uint8Array, Uint8Array, Uint8Array] | null = null
-
-// ─── Container setup ──────────────────────────────────────────────────────────
-// G2: 4 image containers in a 2×2 grid centred on the 576×288 display
-// TL: (88, 44)   TR: (288, 44)
-// BL: (88, 144)  BR: (288, 144)
-
-const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
-
-const initPage = async () => {
-  await bridge.createStartUpPageContainer(new CreateStartUpPageContainer({
-    containerTotalNum: 5,
-    textObject: [
-      new TextContainerProperty({
-        xPosition: 0, yPosition: 0, width: DISPLAY_W, height: DISPLAY_H,
-        borderWidth: 0, borderColor: 0, paddingLength: 0,
-        containerID: 5, containerName: 'evt', content: '', isEventCapture: 1,
-      }),
-    ],
-    imageObject: [
-      new ImageContainerProperty({ xPosition: IMG_OFFSET_X,           yPosition: IMG_OFFSET_Y,           width: QUAD_W, height: QUAD_H, containerID: 1, containerName: 'quad_tl' }),
-      new ImageContainerProperty({ xPosition: IMG_OFFSET_X + QUAD_W,  yPosition: IMG_OFFSET_Y,           width: QUAD_W, height: QUAD_H, containerID: 2, containerName: 'quad_tr' }),
-      new ImageContainerProperty({ xPosition: IMG_OFFSET_X,           yPosition: IMG_OFFSET_Y + QUAD_H,  width: QUAD_W, height: QUAD_H, containerID: 3, containerName: 'quad_bl' }),
-      new ImageContainerProperty({ xPosition: IMG_OFFSET_X + QUAD_W,  yPosition: IMG_OFFSET_Y + QUAD_H,  width: QUAD_W, height: QUAD_H, containerID: 4, containerName: 'quad_br' }),
-    ],
-  }))
-  await delay(500)
-}
-
-// ─── Send tiles ───────────────────────────────────────────────────────────────
-
-const sendTiles = async (tiles: [Uint8Array, Uint8Array, Uint8Array, Uint8Array]) => {
-  const [tl, tr, bl, br] = tiles
-  await Promise.all([
-    bridge.updateImageRawData(new ImageRawDataUpdate({ containerID: 1, containerName: 'quad_tl', imageData: tl })),
-    bridge.updateImageRawData(new ImageRawDataUpdate({ containerID: 2, containerName: 'quad_tr', imageData: tr })),
-    bridge.updateImageRawData(new ImageRawDataUpdate({ containerID: 3, containerName: 'quad_bl', imageData: bl })),
-    bridge.updateImageRawData(new ImageRawDataUpdate({ containerID: 4, containerName: 'quad_br', imageData: br })),
-  ])
-}
-
-// ─── Main flow ────────────────────────────────────────────────────────────────
-
-const loadAndShow = async (city: string) => {
-  await sendTiles(renderLoadingScreen(city))
+async function main(): Promise<void> {
   try {
-    const data = await getPrayerData(city)
-    cachedData           = data
-    currentScreen        = 'main'
-    cachedMainTiles      = renderMainScreen(data)
-    cachedCountdownTiles = renderCountdownScreen(data)
-    cachedCalendarTiles  = renderCalendarScreen(data)
-    await sendTiles(cachedMainTiles)
+    console.log('[Azkar] Starting v2.0.5...')
+    fontLoaded = false
+    const bridge = await getBridge()
+    await new Promise<void>((resolve) => {
+      const unsub = bridge.onLaunchSource(async () => { unsub(); loadBookmark(); resolve() })
+      setTimeout(() => resolve(), 2000)
+    })
+    await setupContainers()
+    await delay(600)
+    resumeRender()
+    setTimeout(() => resumeRender(), 900)
+    setTimeout(() => resumeRender(), 2000)
+    await setupNavigation()
+    try {
+      const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+      let lastSeq = -1
+      worker.onmessage = (e: MessageEvent) => {
+        const { seq } = e.data
+        if (lastSeq >= 0 && seq - lastSeq > 1) { fontLoaded = false; setTimeout(() => resumeRender(), 500) }
+        lastSeq = seq
+      }
+      worker.onerror = (err) => console.warn('[Azkar] Worker error:', err.message)
+    } catch (_) {
+      window.addEventListener('focus', () => { fontLoaded = false; setTimeout(() => resumeRender(), 500) })
+    }
+    // Smart heartbeat every 8s — keeps BLE bridge alive after inactivity.
+    // On tasbih/zikr: only re-send the counter quad (no flicker).
+    // On all other screens: full re-render.
+    setInterval(() => {
+      if (mode === 'tasbih') {
+        enqueueRender(async () => { await sendCounterQuad(renderTasbihCounterQuad(tasbihCount)) })
+      } else if (mode === 'zikr') {
+        enqueueRender(async () => { await sendCounterQuad(renderZikrCounterQuad(zikrTapCount)) })
+      } else {
+        resumeRender()
+      }
+    }, 8000)
+    console.log('[Azkar] Ready.')
   } catch (e: any) {
-    const [canvas, ctx] = makeCanvas(IMG_W, IMG_H)
-    ctx.font = FONT_BODY; ctx.fillStyle = '#f66'
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-    ctx.fillText(`Error: ${e.message}`, IMG_W / 2, IMG_H / 2)
-    const bytes = canvasToPngBytes(canvas)
-    await sendTiles([bytes, bytes, bytes, bytes])
+    console.error('[Azkar] Fatal:', e)
   }
 }
 
-const scheduleNextMidnight = () => {
-  const now      = new Date()
-  const tomorrow = new Date(now)
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  tomorrow.setHours(0, 1, 0, 0)
-  const msUntil = tomorrow.getTime() - now.getTime()
-  setTimeout(async () => {
-    try {
-      const stored = await bridge.getLocalStorage('prayer_city')
-      const city   = (stored && stored.length > 0) ? stored.toLowerCase().trim() : 'london'
-      await loadAndShow(city)
-    } catch (_) {}
-    scheduleNextMidnight()
-  }, msUntil)
-}
+main()
 
-// ─── Settings UI (phone) ──────────────────────────────────────────────────────
-
-const setupSettingsUI = () => {
-  const cityInput = document.getElementById('cityInput') as HTMLInputElement | null
-  if (!cityInput) return
-
-  const setStatus = (msg: string, type: 'success' | 'error' | 'info') => {
-    const el = document.getElementById('status')
-    if (!el) return
-    el.className = `status ${type}`
-    el.textContent = msg
-  }
-
-  const updateInfo = (data: PrayerData) => {
-    const elCity = document.getElementById('currentCity')
-    const elSrc  = document.getElementById('source')
-    const elTz   = document.getElementById('timezone')
-    if (elCity) elCity.textContent = data.cityLabel
-    if (elSrc)  elSrc.textContent  = data.cityLabel === 'London' ? 'ICCUK London API' : 'Aladhan API'
-    if (elTz)   elTz.textContent   = data.timezone
-  }
-
-  bridge.getLocalStorage('prayer_city').then((stored: string) => {
-    const city = (stored && stored.length > 0) ? stored : 'london'
-    cityInput.value = city.charAt(0).toUpperCase() + city.slice(1)
-  }).catch(() => {
-    cityInput.value = 'London'
-  })
-
-  const setLoading = (loading: boolean) => {
-    const btn     = document.getElementById('startBtn')
-    const spinner = document.getElementById('spinner')
-    const label   = document.getElementById('startLabel')
-    if (loading) {
-      btn?.classList.add('loading')
-      if (spinner) spinner.style.display = 'inline-block'
-      if (label)   label.textContent = 'Loading...'
-    } else {
-      btn?.classList.remove('loading')
-      if (spinner) spinner.style.display = 'none'
-      if (label)   label.textContent = '☾ Show on Glasses'
-    }
-  }
-
-  ;(window as any).saveAndStart = async () => {
-    const city = cityInput.value.trim().toLowerCase()
-    if (!city) return
-    setLoading(true)
-    try {
-      const data = await getPrayerData(city)
-      if (bridge) {
-        await bridge.setLocalStorage('prayer_city', city)
-        cachedData           = data
-        currentScreen        = 'main'
-        cachedMainTiles      = renderMainScreen(data)
-        cachedCountdownTiles = renderCountdownScreen(data)
-        cachedCalendarTiles  = renderCalendarScreen(data)
-        await sendTiles(cachedMainTiles)
-      }
-      updateInfo(data)
-      setStatus(`✓ Showing ${data.cityLabel} on glasses!`, 'success')
-    } catch (e: any) {
-      setStatus(`Error: ${e.message}`, 'error')
-    } finally {
-      setLoading(false)
-    }
-  }
-}
-
-// ─── Boot ─────────────────────────────────────────────────────────────────────
-
-;(async () => {
-  bridge = await waitForEvenAppBridge()
-
-  bridge.onEvenHubEvent(async (event: any) => {
-    if (!cachedData) return
-
-    const evType = resolveEventType(event)
-    if (evType === null) return
-
-    // Single tap (0) → cycle screens
-    // Double tap (3) → exit plugin
-    if (evType === 0) {
-      const idx     = SCREENS.indexOf(currentScreen)
-      const nextScr = SCREENS[(idx + 1) % SCREENS.length]
-      currentScreen = nextScr
-
-      if (nextScr === 'main'      && cachedMainTiles)      await sendTiles(cachedMainTiles)
-      if (nextScr === 'countdown' && cachedCountdownTiles) await sendTiles(cachedCountdownTiles)
-      if (nextScr === 'calendar'  && cachedCalendarTiles)  await sendTiles(cachedCalendarTiles)
-    } else if (evType === 3) {
-      await bridge.shutDownPageContainer(0)
-    }
-  })
-
-  setupSettingsUI()
-  await initPage()
-
-  try {
-    const stored = await bridge.getLocalStorage('prayer_city')
-    const city   = (stored && stored.length > 0) ? stored.toLowerCase().trim() : 'london'
-    await loadAndShow(city)
-    scheduleNextMidnight()
-  } catch (_) {
-    await loadAndShow('london')
-  }
-})()
+// (window.noor bridge registered above main() for early availability)

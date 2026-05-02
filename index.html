@@ -1,332 +1,168 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ar" dir="rtl">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Noor – Prayer Times for G2</title>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    :root {
-      --bg:       #0d0d0d;
-      --surface:  #1a1a1a;
-      --border:   #2e2e2e;
-      --accent:   #ffcc00;
-      --accent2:  #f9a825;
-      --text:     #e8e8e8;
-      --muted:    #888;
-      --danger:   #ef5350;
-      --radius:   12px;
-    }
-
-    html, body {
-      height: 100%;
-      background: var(--bg);
-      color: var(--text);
-      font-family: 'Segoe UI', system-ui, sans-serif;
-      font-size: 15px;
-    }
-
-    /* ── Layout ─────────────────────────────────────────── */
-    .app {
-      max-width: 480px;
-      margin: 0 auto;
-      padding: 0 0 80px;
-      display: flex;
-      flex-direction: column;
-      min-height: 100%;
-    }
-
-    /* ── Header ─────────────────────────────────────────── */
-    .header {
-      position: sticky;
-      top: 0;
-      z-index: 10;
-      background: var(--bg);
-      border-bottom: 1px solid var(--border);
-      padding: 14px 16px 14px;
-    }
-    .header-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .logo {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .logo-icon {
-      width: 36px; height: 36px;
-      border-radius: 8px;
-      overflow: hidden;
-      flex-shrink: 0;
-    }
-    .logo-icon img {
-      width: 100%; height: 100%;
-      object-fit: cover;
-    }
-    .logo-text h1 {
-      font-size: 1.1rem;
-      font-weight: 700;
-      color: var(--text);
-    }
-    .logo-text h1 span { color: var(--accent); }
-    .logo-text p {
-      font-size: 0.72rem;
-      color: var(--muted);
-    }
-    .status-badge {
-      font-size: 0.72rem;
-      padding: 3px 10px;
-      border-radius: 20px;
-      background: #2a2200;
-      color: var(--accent);
-      border: 1px solid #4a3a00;
-    }
-    .status-badge.connecting { background: #2a2a1e; color: #ffd740; border-color: #5a4a1e; }
-    .status-badge.error      { background: #3a1e1e; color: var(--danger); border-color: #5a2a2a; }
-
-    /* ── City card ──────────────────────────────────────── */
-    .city-card {
-      margin: 12px 16px 0;
-      padding: 14px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-    }
-    .city-card-title {
-      font-size: 0.7rem;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-bottom: 10px;
-    }
-    .city-row {
-      display: flex;
-      gap: 8px;
-    }
-    .city-row input[type="text"] {
-      flex: 1;
-      background: #111;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      color: var(--text);
-      font-size: 0.95rem;
-      padding: 9px 12px;
-      outline: none;
-      transition: border-color 0.2s;
-    }
-    .city-row input[type="text"]:focus { border-color: var(--accent); }
-    .city-row input[type="text"]::placeholder { color: var(--muted); }
-    .btn-send {
-      padding: 9px 18px;
-      background: var(--accent);
-      color: #000;
-      border: none;
-      border-radius: 8px;
-      font-size: 0.88rem;
-      font-weight: 700;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: opacity 0.15s;
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
-    .btn-send:active { opacity: 0.7; }
-    .btn-send.loading { opacity: 0.6; cursor: not-allowed; }
-    .spinner {
-      display: none;
-      width: 13px; height: 13px;
-      border: 2px solid #000;
-      border-top-color: transparent;
-      border-radius: 50%;
-      animation: spin 0.7s linear infinite;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    /* ── Status message ─────────────────────────────────── */
-    .status-msg {
-      margin: 8px 16px 0;
-      padding: 9px 14px;
-      border-radius: 8px;
-      font-size: 0.82rem;
-      display: none;
-    }
-    .status-msg.success { display: block; background: #0d2b0d; color: #4caf50; border: 1px solid #1a4a1a; }
-    .status-msg.error   { display: block; background: #2b0d0d; color: #f44336; border: 1px solid #4a1a1a; }
-    .status-msg.info    { display: block; background: #1a1500; color: var(--accent); border: 1px solid #3a3000; }
-
-    /* ── Info card ──────────────────────────────────────── */
-    .info-card {
-      margin: 10px 16px 0;
-      padding: 14px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-    }
-    .info-card-title {
-      font-size: 0.7rem;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-bottom: 10px;
-    }
-    .info-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-    }
-    .info-item label {
-      font-size: 0.68rem;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      display: block;
-      margin-bottom: 2px;
-    }
-    .info-item span {
-      font-size: 0.82rem;
-      color: var(--text);
-      font-weight: 500;
-      word-break: break-word;
-    }
-
-    /* ── Hint ───────────────────────────────────────────── */
-    .hint {
-      margin: 14px 16px 0;
-      font-size: 0.75rem;
-      color: var(--muted);
-      line-height: 1.6;
-      text-align: center;
-    }
-
-    /* ── Version ────────────────────────────────────────── */
-    .version {
-      margin: 20px 16px 0;
-      font-size: 0.68rem;
-      color: #333;
-      text-align: center;
-    }
-
-    /* ── Toast ──────────────────────────────────────────── */
-    .toast {
-      position: fixed;
-      bottom: 20px;
-      left: 50%;
-      transform: translateX(-50%) translateY(80px);
-      background: #1a1500;
-      color: var(--accent);
-      border: 1px solid #3a3000;
-      padding: 10px 20px;
-      border-radius: 20px;
-      font-size: 0.85rem;
-      transition: transform 0.25s ease;
-      z-index: 100;
-      white-space: nowrap;
-    }
-    .toast.show { transform: translateX(-50%) translateY(0); }
-  </style>
-</head>
-<body>
-<div class="app">
-
-  <!-- Header -->
-  <div class="header">
-    <div class="header-top">
-      <div class="logo">
-        <div class="logo-icon">
-          <img src="/icon-prayer-72.png" alt="Prayer icon" />
-        </div>
-        <div class="logo-text">
-          <h1>Noor <span>Prayer</span></h1>
-          <p>Even Realities G2</p>
-        </div>
-      </div>
-      <span class="status-badge connecting" id="statusBadge">Connecting…</span>
-    </div>
-  </div>
-
-  <!-- City input -->
-  <div class="city-card">
-    <div class="city-card-title">Your City</div>
-    <div class="city-row">
-      <input type="text" id="cityInput" placeholder="e.g. London, Dubai, Mecca" autocomplete="off" />
-      <button class="btn-send" id="startBtn" onclick="saveAndStart()">
-        <span class="spinner" id="spinner"></span>
-        <span id="startLabel">Show on Glasses</span>
-      </button>
-    </div>
-  </div>
-
-  <!-- Status message -->
-  <div class="status-msg" id="status"></div>
-
-  <!-- Current settings -->
-  <div class="info-card">
-    <div class="info-card-title">Current Settings</div>
-    <div class="info-grid">
-      <div class="info-item">
-        <label>City</label>
-        <span id="currentCity">—</span>
-      </div>
-      <div class="info-item">
-        <label>Timezone</label>
-        <span id="timezone">—</span>
-      </div>
-      <div class="info-item">
-        <label>Source</label>
-        <span id="source">—</span>
-      </div>
-      <div class="info-item">
-        <label>Version</label>
-        <span id="versionSpan">—</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- Hint -->
-  <div class="hint">
-    Double-tap on glasses to cycle between prayer list, countdown, and calendar.<br/>
-    Times refresh automatically at midnight.
-  </div>
-
-  <div class="version" id="versionFooter">Noor Prayer</div>
-
-</div>
-
-<!-- Toast notification -->
-<div class="toast" id="toast"></div>
-
-<script type="module" src="/src/main.ts"></script>
-<script>
-function showToast(msg) {
-  const t = document.getElementById('toast')
-  t.textContent = msg
-  t.classList.add('show')
-  setTimeout(() => t.classList.remove('show'), 2200)
-}
-
-// Poll for noor readiness
-function pollNoor() {
-  const badge = document.getElementById('statusBadge')
-  if (window.noor) {
-    badge.textContent = 'Connected'
-    badge.className = 'status-badge'
-    // Populate version
-    const v = window.noor.version || ''
-    if (v) {
-      document.getElementById('versionSpan').textContent = v
-      document.getElementById('versionFooter').textContent = 'Noor Prayer ' + v
-    }
-  } else {
-    badge.textContent = 'Connecting…'
-    badge.className = 'status-badge connecting'
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Noor Azkar</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #0a0a0a; color: #e0e0e0; min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 20px 16px 40px;
+    overflow-y: auto; -webkit-overflow-scrolling: touch;
   }
-  setTimeout(pollNoor, 500)
-}
-pollNoor()
+  .header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; width: 100%; max-width: 420px; direction: ltr; }
+  .logo { width: 48px; height: 48px; background: #1a1500; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 24px; flex-shrink: 0; }
+  .title-block { flex: 1; }
+  .title-block h1 { font-size: 20px; font-weight: 700; color: #fff; }
+  .title-block h1 span { color: #FFD700; }
+  .title-block p { font-size: 12px; color: #666; margin-top: 2px; }
+  .card { background: #111; border-radius: 16px; padding: 20px; width: 100%; max-width: 420px; margin-bottom: 16px; }
+  .card-label { font-size: 11px; font-weight: 600; color: #555; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 14px; direction: ltr; }
+  .section-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .section-btn { background: #1a1a1a; border: 1px solid #333; border-radius: 10px; padding: 14px 10px; cursor: pointer; transition: all 0.2s; text-align: center; color: #aaa; font-size: 14px; font-family: inherit; }
+  .section-btn:hover { border-color: #FFD700; color: #FFD700; background: #1a1500; }
+  .section-btn.active { border-color: #FFD700; color: #FFD700; background: #1a1500; }
+  .section-btn .icon { font-size: 22px; margin-bottom: 6px; display: block; }
+  .section-btn .label-ar { font-size: 15px; display: block; margin-bottom: 2px; direction: rtl; }
+  .section-btn .label-en { font-size: 10px; color: #555; direction: ltr; }
+  .show-btn { width: 100%; max-width: 420px; background: #FFD700; color: #000; border: none; border-radius: 12px; padding: 16px; font-size: 16px; font-weight: 700; cursor: pointer; margin-bottom: 12px; transition: opacity 0.2s; }
+  .show-btn:hover { opacity: 0.9; }
+  .status-card { background: #111; border-radius: 16px; padding: 16px 20px; width: 100%; max-width: 420px; margin-bottom: 16px; }
+  .status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; direction: ltr; }
+  .stat-label { font-size: 10px; color: #555; text-transform: uppercase; letter-spacing: 0.06em; }
+  .stat-value { font-size: 18px; font-weight: 700; color: #fff; margin-top: 2px; }
+  .hint { font-size: 12px; color: #444; text-align: center; max-width: 420px; line-height: 1.6; direction: ltr; }
+  .btn-exit-app { background: #c0392b; color: #fff; border: none; border-radius: 8px; padding: 6px 14px; font-size: 13px; font-weight: 700; cursor: pointer; margin-left: auto; white-space: nowrap; }
+  .btn-exit-app:hover { background: #e74c3c; }
+  .exit-modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 1000; align-items: center; justify-content: center; }
+  .exit-modal-overlay.open { display: flex; }
+  .exit-modal { background: #1a1a1a; border-radius: 16px; padding: 28px 24px; width: 90%; max-width: 340px; text-align: center; }
+  .exit-modal h2 { font-size: 18px; color: #fff; margin-bottom: 8px; direction: ltr; }
+  .exit-modal p { font-size: 13px; color: #888; margin-bottom: 24px; direction: ltr; }
+  .exit-modal-btns { display: flex; gap: 12px; }
+  .exit-modal-btns button { flex: 1; padding: 14px; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; border: none; }
+  .btn-confirm-exit { background: #c0392b; color: #fff; }
+  .btn-cancel-exit  { background: #2a2a2a; color: #ccc; border: 1px solid #444 !important; }
+  .hint span { color: #666; }
+
+</style>
+</head>
+<script>
+  function showExitDialog() {
+    document.getElementById('exitModal').classList.add('open');
+  }
+  function cancelExit() {
+    document.getElementById('exitModal').classList.remove('open');
+    if (window.noor && window.noor.reregister) window.noor.reregister();
+  }
+  function confirmExit() {
+    document.getElementById('exitModal').classList.remove('open');
+    if (window.noor && window.noor.exit) { window.noor.exit(); return; }
+    try { window.EvenAppBridge.getInstance().shutDownPageContainer(0); } catch(_) {}
+  }
 </script>
+<body>
+<div class="header">
+  <div class="logo"><img src="/icon-prayer-72.png" alt="" style="width:36px;height:36px;border-radius:8px;"></div>
+  <div class="title-block">
+    <h1>Noor <span>Azkar</span></h1>
+    <p>Even Realities G2</p>
+  </div>
+  <button class="btn-exit-app" onclick="showExitDialog()">&#x2715; Exit</button>
+</div>
+<!-- Exit confirmation modal -->
+<div class="exit-modal-overlay" id="exitModal">
+  <div class="exit-modal">
+    <h2>Exit Noor Azkar?</h2>
+    <p>Your progress will be saved.</p>
+    <div class="exit-modal-btns">
+      <button class="btn-confirm-exit" onclick="confirmExit()">Exit</button>
+      <button class="btn-cancel-exit"  onclick="cancelExit()">No, Stay</button>
+    </div>
+  </div>
+</div>
+<div class="card">
+  <div class="card-label">Select Section</div>
+  <div class="section-grid">
+    <button class="section-btn" id="btn-morning" onclick="selectSection('morning')">
+      <span class="icon">&#x1F305;</span>
+      <span class="label-ar">&#x0627;&#x0644;&#x0623;&#x0630;&#x0643;&#x0627;&#x0631; &#x0627;&#x0644;&#x0635;&#x0628;&#x0627;&#x062D;&#x064A;&#x0629;</span>
+      <span class="label-en">Morning Adhkar</span>
+    </button>
+    <button class="section-btn" id="btn-evening" onclick="selectSection('evening')">
+      <span class="icon">&#x1F319;</span>
+      <span class="label-ar">&#x0627;&#x0644;&#x0623;&#x0630;&#x0643;&#x0627;&#x0631; &#x0627;&#x0644;&#x0645;&#x0633;&#x0627;&#x0626;&#x064A;&#x0629;</span>
+      <span class="label-en">Evening Adhkar</span>
+    </button>
+    <button class="section-btn" id="btn-zikr" onclick="selectSection('zikr')">
+      <span class="icon">&#x1F4FF;</span>
+      <span class="label-ar">&#x0627;&#x0644;&#x0623;&#x0630;&#x0643;&#x0627;&#x0631; &#x0627;&#x0644;&#x0639;&#x0627;&#x0645;&#x0629;</span>
+      <span class="label-en">General Zikr</span>
+    </button>
+    <button class="section-btn" id="btn-tasbih" onclick="selectSection('tasbih')">
+      <span class="icon">&#x1F4CA;</span>
+      <span class="label-ar">&#x0639;&#x062F;&#x0627;&#x062F; &#x0627;&#x0644;&#x062A;&#x0633;&#x0628;&#x064A;&#x062D;</span>
+      <span class="label-en">Free Tasbih</span>
+    </button>
+  </div>
+</div>
+<button class="show-btn" onclick="showOnGlasses()">Show on Glasses</button>
+<div class="status-card">
+  <div class="card-label" style="direction:ltr">Status</div>
+  <div class="status-grid">
+    <div class="stat">
+      <div class="stat-label">Section</div>
+      <div class="stat-value" id="stat-section">&#x2014;</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Progress</div>
+      <div class="stat-value" id="stat-progress">&#x2014;</div>
+    </div>
+  </div>
+</div>
+<p class="hint">
+  <span>Swipe to scroll &middot; Tap to count/select &middot; Double tap to exit</span><br>
+  Hisnul Muslim &mdash; Morning &amp; Evening Adhkar &middot; Noor Azkar v2.1.6
+</p>
+<script>
+  let selectedSection = 'morning';
+  function selectSection(s) {
+    selectedSection = s;
+    document.querySelectorAll('.section-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('btn-' + s).classList.add('active');
+  }
+  function showOnGlasses() {
+    try {
+      if (window.noor && window.noor.setSession) {
+        window.noor.setSession(selectedSection);
+        updateStatus();
+      }
+    } catch(e) { console.error('Bridge error:', e); }
+  }
+  function updateStatus() {
+    try {
+      if (window.noor && window.noor.getStatus) {
+        const s = window.noor.getStatus();
+        const sectionMap = { morning: 'Morning', evening: 'Evening', zikr_sel: 'Gen. Zikr', zikr: 'Gen. Zikr', tasbih: 'Tasbih', menu: 'Menu', complete: 'Complete' };
+        document.getElementById('stat-section').textContent = sectionMap[s.mode] || s.mode;
+        if (s.mode === 'dhikr') {
+          document.getElementById('stat-progress').textContent = (s.dhikrIndex + 1) + ' / ' + s.total;
+        } else if (s.mode === 'zikr') {
+          document.getElementById('stat-progress').textContent = s.zikrTapCount;
+        } else if (s.mode === 'tasbih') {
+          document.getElementById('stat-progress').textContent = s.tasbihCount;
+        } else {
+          document.getElementById('stat-progress').textContent = '\u2014';
+        }
+      }
+    } catch(e) {}
+  }
+  selectSection('morning');
+  setInterval(updateStatus, 2000);
+</script>
+<script type="module" src="/src/main.ts"></script>
 </body>
 </html>
